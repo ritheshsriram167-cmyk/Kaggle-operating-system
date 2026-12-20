@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- Adapted from noVNC vnc_lite.html, Copyright 2019 The noVNC authors.
+     BSD-2-Clause. See third_party/noVNC-example.LICENSE. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <title>Notebook desktop</title>
+</head>
+<body>
+  <header>
+    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M6 7l3 3-3 3M11 13h5"/>
+    </svg>
+    <strong>Notebook desktop</strong>
+    <span id="status" role="status">Loading viewer…</span>
+    <nav hidden>
+      <button id="terminal" title="Ctrl + Alt + T">Terminal</button>
+      <button id="clipboard" aria-expanded="false" aria-controls="clip">Clipboard</button>
+      <select aria-label="Display mode" id="mode">
+        <option value="fit">Fit screen</option>
+        <option value="resize">Resize desktop</option>
+        <option value="native">Actual size</option>
+      </select>
+      <button id="full">Full screen</button>
+      <button id="disconnect">Disconnect</button>
+    </nav>
+  </header>
+  <main>
+    <div id="screen"></div>
+    <section id="login">
+      <form autocomplete="off">
+        <p class="kicker">XFCE &nbsp;/&nbsp; KAGGLE SESSION</p>
+        <h1>Open desktop</h1>
+        <p>Use the passphrase you saved in Kaggle Secrets. Keep this tab’s address private.</p>
+        <label for="password">Desktop passphrase</label>
+        <input id="password" type="password" autocomplete="off" minlength="16" maxlength="256" required autofocus>
+        <button class="primary" disabled>Connect</button>
+        <p role="alert" id="hint">If loading stalls, check the Jupyter proxy path and trailing slash.</p>
+      </form>
+    </section>
+    <aside id="clip" hidden>
+      <label for="text">Desktop clipboard</label>
+      <textarea id="text" rows="6" maxlength="100000" placeholder="Paste text here, send it, then paste in the desktop."></textarea>
+      <button id="send">Send to desktop</button>
+      <button id="close">Close</button>
+    </aside>
+  </main>
+  <script type="module" src="./viewer.js"></script>
+</body>
+</html>

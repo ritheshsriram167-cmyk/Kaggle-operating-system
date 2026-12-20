@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Kaggle-only XFCE desktop. Run 'python desktop.py --help' for usage."""
+import argparse
+import asyncio
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+from kdesktop.runtime import lock, require_kaggle, running
+from kdesktop.storage import OUTPUT, choose_scratch, environment, space, toolchain
+
+ROOT = Path(__file__).resolve().parent
+# Adapted from M5Devs' GPLv3 kaggle_desktop.ipynb, cells 1 and 3–5.
+# Install only inside the active notebook. No package changes to the host.
+PACKAGES = (
+    "xfce4", "xfce4-terminal", "xfce4-taskmanager", "xfce4-screenshooter",
+    "thunar", "tumbler", "mousepad", "ristretto", "xarchiver", "evince", "netsurf-gtk",
+    "tigervnc-standalone-server", "tigervnc-tools", "dbus-x11", "dbus-daemon",
+    "xauth", "x11-utils", "x11-xserver-utils", "xdg-user-dirs",
+    "fonts-dejavu", "fonts-liberation", "adwaita-icon-theme",
+)
+TOOLS = (
+    "Xtigervnc", "tigervncpasswd", "xauth", "xprop", "xdpyinfo", "xset",
+    "dbus-run-session", "xfce4-session", "xfce4-panel", "xfdesktop", "xfwm4",
+    "xfce4-terminal", "thunar", "mousepad", "ristretto", "evince", "xarchiver",
+    "netsurf-gtk", "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir",
+)
+
+
+def resolution(value):
+    if re.fullmatch(r"\d{3,4}x\d{3,4}", value):
+        width, height = map(int, value.split("x"))
+        if 800 <= width <= 3840 and 600 <= height <= 2160:
+            return value
+    raise argparse.ArgumentTypeError("Choose WIDTHxHEIGHT between 800x600 and 3840x2160")
+
+
+def read_secret():
+    try:
+        from kaggle_secrets import UserSecretsClient
+        value = UserSecretsClient().get_secret("DESKTOP_PASSWORD")
+    except Exception:
+        raise RuntimeError(
+            "Attach DESKTOP_PASSWORD in Add-ons > Secrets for this notebook. "
+            "Use a unique random passphrase of 16–256 characters."
+        ) from None
+    if not isinstance(value, str) or not 16 <= len(value) <= 256 or not value.strip() or any(
+        c in value for c in "\r\n\x00"
+    ):
+        raise RuntimeError("DESKTOP_PASSWORD must contain 16–256 characters on one line.")
+    return value
+
+
+def missing_tools():
+    return [name for name in TOOLS if not shutil.which(name)]
+
+
+def install():
+    require_kaggle()
+    if not missing_tools():
+        print("Desktop tools already installed.")
+        return
+    print("Installing desktop packages inside the Kaggle container…", flush=True)
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", NEEDRESTART_MODE="a")
+    for args in (["update"], ["install", "-y", "--no-remove", "--no-install-recommends", *PACKAGES]):
+        subprocess.run(
+            ["apt-get", "-o", "Acquire::Retries=2", "-qq", *args],
+            env=env, stdin=subprocess.DEVNULL, check=True, umask=0o022,
+        )
+    missing = missing_tools()
+    if missing:
+        raise RuntimeError("Missing after apt install: " + ", ".join(missing))
+
+
+def ready(runtime):
+    path = runtime / "ready.json"
+    if running(runtime) and path.is_file():
+        return json.loads(path.read_text())
+    return None
+
+
+def show(state):
+    print(f"XFCE on {state['display']}   initial size {state['geometry']}")
+    print(f"Temporary HOME   {state['home']}   {space(state['home'])}")
+    print(f"Output staging   {OUTPUT}   {space(OUTPUT)}")
+    print("Open Run > Kaggle Jupyter Server. In a private browser tab, append")
+    print(f"    /proxy/{state['port']}/")
+    print("to the VS Code Compatible URL, retaining its existing /proxy prefix.")
+    print("Sign in with DESKTOP_PASSWORD. Do not share the session URL.")
+
+
+def stop(runtime):
+    if not running(runtime):
+        print("Desktop already stopped.")
+        return
+    (runtime / "stop").touch()
+    deadline = time.monotonic() + 25
+    while running(runtime):
+        if time.monotonic() > deadline:
+            raise RuntimeError("Supervisor still stopping. Check the desktop log and retry.")
+        time.sleep(0.25)
+    print("Desktop stopped. Temporary home retained for this session.")
+
+
+def start(runtime, args):
+    active = ready(runtime)
+    if active and args.action == "start":
+        show(active)
+        return
+    if running(runtime) and args.action != "restart":
+        raise RuntimeError("Desktop is starting or stopping. Check status shortly.")
+    password = read_secret()
+    if importlib.util.find_spec("aiohttp") is None:
+        raise RuntimeError("The notebook Python needs aiohttp. Use the standard Kaggle Python image.")
+    if importlib.util.find_spec("jupyter_server_proxy") is None:
+        raise RuntimeError("Jupyter Server Proxy is missing. Use a Kaggle image with the extension enabled.")
+    scratch = choose_scratch(runtime)
+    print(f"Selected temporary storage   {scratch}   {space(scratch)}")
+    install()
+    if args.action == "restart":
+        stop(runtime)
+    for name in ("stop", "ready.json"):
+        (runtime / name).unlink(missing_ok=True)
+    log = runtime / "desktop.log"
+    supervisor_env = toolchain()
+    supervisor_env.update(KAGGLE_KERNEL_RUN_TYPE=os.environ["KAGGLE_KERNEL_RUN_TYPE"],
+                          LANG="C.UTF-8", HOME=str(Path.home()))
+    with log.open("wb") as stream:
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-u", "-m", "kdesktop.supervisor", args.resolution],
+            cwd=ROOT, env=supervisor_env, start_new_session=True, stdin=subprocess.PIPE,
+            stdout=stream, stderr=subprocess.STDOUT,
+        )
+    try:
+        process.stdin.write((password + "\n").encode())
+        process.stdin.close()
+        deadline = time.monotonic() + 80
+        while process.poll() is None:
+            state = ready(runtime)
+            if state:
+                print("X11, window manager, viewer and protected VNC handshake verified.")
+                show(state)
+                return
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Desktop startup timed out. Inspect {log}.")
+            time.sleep(0.25)
+        raise RuntimeError(f"Desktop startup failed. Inspect {log}.")
+    except BaseException:
+        if process.poll() is None:
+            process.terminate()
+        raise
+
+
+def doctor(runtime):
+    print("Interactive Kaggle session   OK")
+    for module in ("aiohttp", "jupyter_server_proxy", "kaggle_secrets"):
+        print(module, "available" if importlib.util.find_spec(module) else "MISSING")
+    print("Missing commands:", ", ".join(missing_tools()) or "none")
+    print("Private supervisor log:", runtime / "desktop.log")
+    state = ready(runtime)
+    if state:
+        show(state)
+    else:
+        print("Desktop is not ready.")
+        scratch = choose_scratch(runtime, remember=False)
+        print("Temporary storage:", scratch, space(scratch))
+
+
+def verify(runtime):
+    from kdesktop.gateway import verify as check_gateway
+    from kdesktop.supervisor import check_x
+    state = ready(runtime)
+    if not state:
+        raise RuntimeError("No running desktop. Start it first.")
+    env = environment(Path(state["home"]), runtime, state["display"])
+    if not check_x(env, session=True):
+        raise RuntimeError("The XFCE window manager is unavailable.")
+    download = subprocess.check_output(["xdg-user-dir", "DOWNLOAD"], env=env, text=True).strip()
+    if Path(download) != Path(state["home"]) / "Downloads":
+        raise RuntimeError("XDG Downloads no longer points to the scratch home.")
+    asyncio.run(asyncio.wait_for(check_gateway(state["port"], read_secret()), 12))
+    print("PASS   XFCE, Downloads, viewer files, gateway login and VNC authentication mode")
+    print("Finish by connecting in the browser. This check is internal to Kaggle.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="start",
+                        choices=("start", "stop", "restart", "status", "doctor", "verify"))
+    parser.add_argument("--resolution", type=resolution, default="1440x900",
+                        help="initial size for start/restart (default 1440x900)")
+    args = parser.parse_args()
+    runtime = require_kaggle()
+    with lock(runtime / "command.lock") as acquired:
+        if not acquired:
+            raise RuntimeError("Another desktop command is in progress.")
+        if args.action in ("start", "restart"):
+            start(runtime, args)
+        elif args.action == "status":
+            state = ready(runtime)
+            if not state:
+                print("Desktop is starting or stopping." if running(runtime) else "Desktop stopped.")
+                return 1
+            show(state)
+        elif args.action == "stop":
+            stop(runtime)
+        elif args.action == "doctor":
+            doctor(runtime)
+        else:
+            verify(runtime)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"Package setup failed (exit {error.returncode}). Check Internet, apt output and free space.")
+    except (RuntimeError, ValueError, OSError, ImportError) as error:
+        sys.exit(f"Desktop: {error or type(error).__name__}")

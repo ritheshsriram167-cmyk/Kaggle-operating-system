@@ -1,0 +1,38 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; color: #f3f6fc; background: #0c121b }
+body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column }
+header, nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+header { padding: 8px 16px; background: #151f2c; border-bottom: 1px solid #304054 }
+header svg, .kicker { color: #70e2bd }
+header strong { font-size: 14px }
+#status { color: #b5c3d6; font-size: 13px; margin-left: 8px }
+nav { margin-left: auto }
+main, #screen, #login { flex: 1; min-height: 0; min-width: 0; overflow: hidden }
+main { position: relative; display: flex }
+#login { position: absolute; inset: 0; display: grid; place-items: center; overflow-y: auto;
+  background: radial-gradient(ellipse at 50% 75%, #19384a, #0d1521 70%) }
+form, aside { background: #172332; border: 1px solid #34465c; border-radius: 14px;
+  box-shadow: 0 16px 60px #0004; width: min(390px, 92vw); padding: 30px }
+aside { position: absolute; top: 6px; right: 12px; padding: 16px; z-index: 10 }
+p { color: #bacae0; margin: 0 0 20px }
+.kicker { font: 600 12px/1.5 monospace; letter-spacing: .1em; margin-bottom: 6px }
+h1 { font-size: 27px; margin: 0 0 10px; letter-spacing: -.035em }
+button, input, select, textarea { font: inherit; color: inherit; padding: 6px 10px; background: #202f41;
+  border: 1px solid #394b61; border-radius: 6px }
+button, select { cursor: pointer; font-size: 13px }
+button:hover, select:hover { background: #30435c }
+button:disabled { opacity: .55; cursor: wait }
+button:focus-visible, input:focus, textarea:focus, select:focus { outline: 2px solid #6be4bd; outline-offset: 2px }
+label { display: block; font-size: 14px; font-weight: 600 }
+input, textarea { background: #0c1621; width: 100%; padding: 11px; margin: 7px 0 16px }
+textarea { resize: vertical }
+.primary { background: #79e4c3; color: #0b2331; font-weight: 700; border: 0; padding: 11px; width: 100%; font-size: 15px }
+.primary:hover { background: #a3eed6 }
+#hint { font-size: 13px; margin: 12px 0 0; color: #ffd59a }
+#hint:empty { display: none }
+@media (max-width: 880px) {
+  header { padding: 6px }
+  nav { margin: 0; gap: 4px }
+  nav button, select { font-size: 12px; padding: 5px }
+}
