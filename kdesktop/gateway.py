@@ -6,6 +6,7 @@ import re
 import time
 from collections import deque
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, WSMsgType, web
 
@@ -64,6 +65,18 @@ async def relay(ws, reader, writer):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _origin_summary(value):
+    if not value:
+        return "missing"
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return "invalid"
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return "invalid"
+
+
 def application(socket_path, expected, vnc_password):
     files = assets()
     failures = deque()
@@ -79,7 +92,9 @@ def application(socket_path, expected, vnc_password):
         return web.Response(body=files[path], content_type=mime, headers=HEADERS)
 
     async def connect(request):
-        if not KAGGLE_ORIGIN.fullmatch(request.headers.get("Origin", "")):
+        origin = request.headers.get("Origin", "")
+        if not KAGGLE_ORIGIN.fullmatch(origin):
+            print(f"Rejected /connect origin: {_origin_summary(origin)}", flush=True)
             raise web.HTTPForbidden()
         # Keep the desktop passphrase out of paths, cookies and request headers.
         ws = web.WebSocketResponse(compress=False, max_msg_size=2**20)
@@ -106,8 +121,8 @@ def application(socket_path, expected, vnc_password):
                 finally:
                     writer.close()
                     await writer.wait_closed()
-        except (OSError, asyncio.TimeoutError):
-            pass
+        except (OSError, asyncio.TimeoutError) as error:
+            print(f"Gateway /connect error: {type(error).__name__}", flush=True)
         finally:
             await ws.close()
         return ws

@@ -56,6 +56,21 @@ class ScratchTests(unittest.TestCase):
         self.assertIn(f"Exec=thunar {home}", (home / ".config/autostart/scratch.desktop").read_text())
         for path in home.rglob("*.xml"):
             ElementTree.parse(path)
+        helpers = (home / ".config/xfce4/helpers.rc").read_text()
+        self.assertIn("WebBrowser=firefox", helpers)
+        xsettings = (home / ".config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml").read_text()
+        self.assertIn('value="Arc-Dark"', xsettings)
+        self.assertIn('value="Papirus-Dark"', xsettings)
+        self.assertIn('value="Noto Sans 10"', xsettings)
+        xfwm = (home / ".config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml").read_text()
+        self.assertIn('value="Arc-Dark"', xfwm)
+        self.assertIn('name="use_compositing" type="bool" value="false"', xfwm)
+        panel = (home / ".config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml").read_text()
+        self.assertIn('value="whiskermenu"', panel)
+        self.assertIn('value="firefox.desktop"', panel)
+        self.assertTrue((home / ".config/xfce4/panel/whiskermenu-1.rc").is_file())
+        self.assertIn("Exec=firefox %u",
+                      (home / ".config/xfce4/panel/launcher-2/firefox.desktop").read_text())
         with patch.dict(os.environ, {"KAGGLE_USER_SECRETS_TOKEN": "sensitive",
                                      "DBUS_SESSION_BUS_ADDRESS": "unrelated"}):
             env = storage.environment(home, self.run, ":91")
@@ -63,9 +78,29 @@ class ScratchTests(unittest.TestCase):
             "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "KAGGLE_DESKTOP_DATA",
             "HF_HOME", "PIP_CACHE_DIR", "TORCH_HOME"
         )))
+        self.assertEqual(env["BROWSER"], "firefox")
+        self.assertEqual(env["GDK_BACKEND"], "x11")
+        self.assertEqual(env["MOZ_ENABLE_WAYLAND"], "0")
+        self.assertEqual(env["MOZ_DISABLE_CONTENT_SANDBOX"], "1")
         self.assertNotIn("KAGGLE_USER_SECRETS_TOKEN", env)
         self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
         self.assertEqual(list(self.output.iterdir()) + list(self.datasets.iterdir()), [])
+
+    def test_helpers_upgrade_preserves_custom_browser(self):
+        self.preferred.mkdir(parents=True)
+        def mkdir(path):
+            path.mkdir(exist_ok=True)
+            return path
+        with patch.object(storage, "private_dir", side_effect=mkdir):
+            home = storage.prepare_home(self.preferred)
+            helpers = home / ".config/xfce4/helpers.rc"
+            helpers.write_text("FileManager=Thunar\nTerminalEmulator=xfce4-terminal\n")
+            storage.prepare_home(self.preferred)
+            self.assertIn("WebBrowser=firefox", helpers.read_text())
+            helpers.write_text("FileManager=Thunar\nWebBrowser=custom-browser\n")
+            storage.prepare_home(self.preferred)
+            self.assertIn("WebBrowser=custom-browser", helpers.read_text())
+            self.assertNotIn("WebBrowser=firefox", helpers.read_text())
 
     def test_largest_kaggle_scratch_pinned_across_restart(self):
         self.other.mkdir()
@@ -114,6 +149,51 @@ class CommandTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "interactive"):
                 desktop.install()
             launch.assert_not_called()
+
+    def test_firefox_ready_distinguishes_native_and_snap_stub(self):
+        with tempfile.TemporaryDirectory(dir=desktop.ROOT) as d:
+            fake = Path(d) / "firefox"
+            fake.write_bytes(b"\x7fELF" + b"\x00" * 16)
+            with patch.object(desktop.shutil, "which", return_value=str(fake)):
+                self.assertTrue(desktop.firefox_ready())
+            fake.write_text("#!/bin/sh\nexec /usr/lib/firefox/firefox \"$@\"\n")
+            with patch.object(desktop.shutil, "which", return_value=str(fake)):
+                self.assertTrue(desktop.firefox_ready())
+            fake.write_text("#!/bin/sh\nexec snap run firefox \"$@\"\n")
+            with patch.object(desktop.shutil, "which", return_value=str(fake)):
+                self.assertFalse(desktop.firefox_ready())
+            with patch.object(desktop.shutil, "which", return_value=None):
+                self.assertFalse(desktop.firefox_ready())
+
+    def test_setup_mozilla_repo_verifies_fingerprint(self):
+        with tempfile.TemporaryDirectory(dir=desktop.ROOT) as d:
+            base = Path(d)
+            keyring = base / "keyrings/packages.mozilla.org.asc"
+            repo_list = base / "sources.list.d/mozilla.list"
+            prefs = base / "preferences.d/mozilla"
+            fake_resp = Mock()
+            fake_resp.__enter__ = Mock(return_value=fake_resp)
+            fake_resp.__exit__ = Mock(return_value=False)
+            fake_resp.read.return_value = b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+            good_gpg = SimpleNamespace(
+                stdout=f"fpr:::::::::{desktop.MOZILLA_KEY_FPR}:\n".encode()
+            )
+            bad_gpg = SimpleNamespace(stdout=b"fpr:::::::::0000000000000000000000000000000000000000:\n")
+            with patch.multiple(desktop, MOZILLA_KEYRING=keyring, MOZILLA_LIST=repo_list,
+                                MOZILLA_PREFS=prefs), \
+                 patch.object(desktop.urllib.request, "urlopen", return_value=fake_resp), \
+                 patch.object(desktop.subprocess, "run", return_value=bad_gpg):
+                with self.assertRaisesRegex(RuntimeError, "fingerprint"):
+                    desktop.setup_mozilla_repo()
+                self.assertFalse(keyring.exists())
+            with patch.multiple(desktop, MOZILLA_KEYRING=keyring, MOZILLA_LIST=repo_list,
+                                MOZILLA_PREFS=prefs), \
+                 patch.object(desktop.urllib.request, "urlopen", return_value=fake_resp), \
+                 patch.object(desktop.subprocess, "run", return_value=good_gpg):
+                desktop.setup_mozilla_repo()
+                self.assertTrue(keyring.is_file())
+                self.assertIn("https://packages.mozilla.org/apt mozilla main", repo_list.read_text())
+                self.assertIn("Pin-Priority: 1000", prefs.read_text())
 
     def test_password_validation_and_redaction(self):
         provider = Mock()

@@ -74,7 +74,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 404)
 
     async def test_failed_login_does_not_reach_display(self):
-        for origin in (None, "null", "http://kkb-production.jupyter-proxy.kaggle.net",
+        for origin in (None, "null", "http://[invalid", "http://kkb-production.jupyter-proxy.kaggle.net",
                        ORIGIN + ".example.com", "https://example.org"):
             with self.assertRaises(WSServerHandshakeError):
                 async with self.ws(origin):

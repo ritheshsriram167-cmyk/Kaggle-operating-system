@@ -1,6 +1,6 @@
 # XFCE desktop for Kaggle notebooks
 
-Run a graphical Linux workspace inside your **current interactive Kaggle session**. Inspect datasets in Thunar, edit scripts in Mousepad, preview plots in Ristretto and PDFs in Evince, and run notebook Python from XFCE Terminal. The browser viewer supports keyboard and mouse input, clipboard transfer, full screen and display resizing.
+Run a graphical Linux workspace inside your **current interactive Kaggle session**. Browse documentation and web apps in the latest **Firefox** (official `.deb`, no Snap), inspect datasets in Thunar, edit scripts in Mousepad, preview plots in Ristretto and PDFs in Evince, and run notebook Python from XFCE Terminal. The desktop uses a modern dark XFCE layout (**Arc-Dark**, **Papirus-Dark** icons, **Noto Sans**, and **Whisker Menu** with a bottom dock). The browser viewer supports keyboard and mouse input, clipboard transfer, full screen and display resizing.
 
 This uses the notebook's existing Linux distribution, kernel, users, packages and resource limits. It does not boot Ubuntu, start a VM, provide systemd or grant host access. The desktop ends with the session. Expect software-rendered graphics, no audio forwarding and network-dependent responsiveness.
 
@@ -23,10 +23,10 @@ This uses the notebook's existing Linux distribution, kernel, users, packages an
    subprocess.run([sys.executable, "/tmp/desktop-repo/desktop.py", "start"], check=True)
    ```
 
-   The command installs missing desktop packages through apt in the Kaggle container. It starts the desktop, checks X11, the window manager, the viewer and the VNC authentication mode, then returns control to the notebook. Repeating `start` reports the existing session. No GitHub token, local client install or public tunnel is needed.
+   The command installs missing desktop packages through apt and the latest native **Firefox** `.deb` from Mozilla's official APT repository (with GPG fingerprint verification) inside the Kaggle container. It starts the desktop, checks X11, the window manager, the viewer and the VNC authentication mode, then returns control to the notebook. Repeating `start` reports the existing session. No GitHub token, local client install or public tunnel is needed.
 
 4. Open **Run → Kaggle Jupyter Server** in that same running session. Copy the **VS Code Compatible URL**. In a private browser tab append the exact suffix printed by `start` to the URL, removing only a trailing slash from the base. Keep the final slash on the suffix. For example, if the printed suffix is `/proxy/41235/`, a base ending in `/proxy` will end in `/proxy/proxy/41235/` after editing. The port is allocated at startup.
-5. Open the resulting HTTPS address. Enter the value of `DESKTOP_PASSWORD` and click **Connect**. Thunar opens in the temporary home. If a panel prompt appears, choose the default configuration. Use the **Applications** menu or the viewer's **Terminal** button.
+5. Open the resulting HTTPS address. Enter the value of `DESKTOP_PASSWORD` and click **Connect**. Thunar opens in the temporary home. Use the bottom dock or **Whisker Menu** to launch Firefox, Files, Terminal or Mousepad.
 
 **Keep the entire Kaggle URL secret.** It can grant access to the notebook itself. Never paste it into a cell, screenshot, issue or shared document. The script prints only the route suffix. The desktop password protects the viewer and cannot protect a leaked notebook session.
 
@@ -106,13 +106,13 @@ Stop closes the managed desktop and its gateway. It leaves container packages an
 | Startup exits early | Run `doctor`. Inspect `/tmp/kaggle-xfce-0/desktop.log` privately in the same session. The log is replaced on the next start. |
 | 404, 403, blank viewer or WebSocket failure | Get a fresh session URL. Check the repeated `/proxy`, the current port and final slash. Use a top-level tab. The Kaggle **Colab Compatible URL** can also open the Jupyter file browser. From a working address ending in `/tree`, replace only `/tree` with the printed suffix. If `verify` passes and the route still fails, the managed proxy may be unavailable. |
 | Login temporarily blocked | Wait one minute after six failures. If the Kaggle secret changed, run `restart`. |
-| No terminal shortcut | Use Applications → Terminal Emulator. NetSurf is included for simple HTML reports, with limited support for JavaScript-heavy pages. |
+| No terminal shortcut | Use the bottom dock or Whisker Menu → Terminal Emulator. If Firefox shows blank pages, confirm Kaggle's notebook **Internet** toggle is enabled. |
 
 ### Security and implementation
 
 The browser connects over HTTPS/WSS through the notebook's Jupyter service. The in-container gateway binds to `127.0.0.1` on a dynamically assigned port. It serves only viewer assets, checks the Kaggle proxy origin, rate-limits failures and validates the full desktop passphrase before opening the display socket. No desktop credential is added to the URL or command arguments. TigerVNC has no TCP listener. It uses an owner-only Unix socket, a separate random VNC password per launch and a private X authority cookie. Session metadata and logs live under `/tmp/kaggle-xfce-0`.
 
-The desktop runs as the notebook's container user, normally root. Anyone who controls it can modify notebook files and run code. Other code running as that user can also access the desktop. Run only trusted code in a private notebook. Never publish or forward this gateway. The launcher does not install a tunnel, SSH service, background keepalive or system-wide desktop login.
+The desktop runs as the notebook's container user, normally root. Anyone who controls it can modify notebook files and run code. Other code running as that user can also access the desktop. Because root Docker containers without unprivileged user namespaces crash Firefox content processes, `MOZ_DISABLE_CONTENT_SANDBOX=1` is set for Firefox compatibility—only browse trusted sites in a private notebook. Never publish or forward this gateway. The launcher does not install a tunnel, SSH service, background keepalive or system-wide desktop login.
 
 ## Project tests and license
 

@@ -9,7 +9,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -22,17 +24,24 @@ ROOT = Path(__file__).resolve().parent
 # Install only inside the active notebook. No package changes to the host.
 PACKAGES = (
     "xfce4", "xfce4-terminal", "xfce4-taskmanager", "xfce4-screenshooter",
-    "thunar", "tumbler", "mousepad", "ristretto", "xarchiver", "evince", "netsurf-gtk",
-    "tigervnc-standalone-server", "tigervnc-tools", "dbus-x11", "dbus-daemon",
-    "xauth", "x11-utils", "x11-xserver-utils", "xdg-user-dirs",
-    "fonts-dejavu", "fonts-liberation", "adwaita-icon-theme",
+    "xfce4-whiskermenu-plugin", "thunar", "tumbler", "mousepad", "ristretto",
+    "xarchiver", "evince", "tigervnc-standalone-server", "tigervnc-tools",
+    "dbus-x11", "dbus-daemon", "xauth", "x11-utils", "x11-xserver-utils",
+    "xdg-user-dirs", "ca-certificates", "gnupg", "libpci3",
+    "fonts-dejavu", "fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji",
+    "arc-theme", "papirus-icon-theme",
 )
 TOOLS = (
     "Xtigervnc", "tigervncpasswd", "xauth", "xprop", "xdpyinfo", "xset",
     "dbus-run-session", "xfce4-session", "xfce4-panel", "xfdesktop", "xfwm4",
     "xfce4-terminal", "thunar", "mousepad", "ristretto", "evince", "xarchiver",
-    "netsurf-gtk", "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir",
+    "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir",
 )
+MOZILLA_KEY_URL = "https://packages.mozilla.org/apt/repo-signing-key.gpg"
+MOZILLA_KEY_FPR = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
+MOZILLA_KEYRING = Path("/etc/apt/keyrings/packages.mozilla.org.asc")
+MOZILLA_LIST = Path("/etc/apt/sources.list.d/mozilla.list")
+MOZILLA_PREFS = Path("/etc/apt/preferences.d/mozilla")
 
 
 def resolution(value):
@@ -63,21 +72,113 @@ def missing_tools():
     return [name for name in TOOLS if not shutil.which(name)]
 
 
+def missing_packages():
+    if not shutil.which("dpkg-query"):
+        return []
+    result = subprocess.run(
+        ["dpkg-query", "-W", "-f=${binary:Package} ${db:Status-Abbrev}\n", *PACKAGES],
+        capture_output=True, text=True,
+    )
+    installed = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].startswith("ii"):
+            installed.add(parts[0].split(":")[0])
+    return [pkg for pkg in PACKAGES if pkg not in installed]
+
+
+def firefox_ready():
+    binary = shutil.which("firefox")
+    if not binary:
+        return False
+    try:
+        path = Path(binary).resolve()
+        if "/snap/" in path.as_posix():
+            return False
+        info = path.stat()
+        with path.open("rb") as handle:
+            head = handle.read(4)
+            if head == b"\x7fELF":
+                return True
+            if info.st_size > 8192:
+                return False
+            data = head + handle.read(8192)
+    except OSError:
+        return False
+    lower = data.lower()
+    return b"snap" not in lower and b"firefox" in lower
+
+
+def _write_public(path, data):
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o755)
+    path.write_bytes(data)
+    os.chmod(path, 0o644)
+
+
+def setup_mozilla_repo():
+    # Official Mozilla APT repo (.deb), avoiding Ubuntu's snap transitional package.
+    print("Configuring official Mozilla APT repository for Firefox…", flush=True)
+    with urllib.request.urlopen(MOZILLA_KEY_URL, timeout=30) as response:
+        key_bytes = response.read(65537)
+    if not key_bytes or len(key_bytes) > 65536:
+        raise RuntimeError("Unexpected Mozilla signing key response size.")
+    with tempfile.TemporaryDirectory() as gnupghome:
+        os.chmod(gnupghome, 0o700)
+        verify = subprocess.run(
+            ["gpg", "--batch", "--no-tty", "--show-keys", "--with-colons"],
+            input=key_bytes, capture_output=True, check=True,
+            env=dict(os.environ, GNUPGHOME=gnupghome),
+        )
+    fingerprints = {
+        line.split(":")[9]
+        for line in verify.stdout.decode("utf-8", "replace").splitlines()
+        if line.startswith("fpr:") and len(line.split(":")) > 9
+    }
+    if MOZILLA_KEY_FPR not in fingerprints:
+        raise RuntimeError("Mozilla signing key fingerprint did not match expected value.")
+    # Override umask(0077) so apt's unprivileged _apt user can read these files.
+    _write_public(MOZILLA_KEYRING, key_bytes)
+    _write_public(
+        MOZILLA_LIST,
+        f"deb [signed-by={MOZILLA_KEYRING}] https://packages.mozilla.org/apt mozilla main\n".encode(),
+    )
+    _write_public(
+        MOZILLA_PREFS,
+        b"Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n",
+    )
+
+
+def _apt_run(env, *args):
+    subprocess.run(
+        ["apt-get", "-o", "Acquire::Retries=2", "-qq", *args],
+        env=env, stdin=subprocess.DEVNULL, check=True, umask=0o022,
+    )
+
+
 def install():
     require_kaggle()
-    if not missing_tools():
-        print("Desktop tools already installed.")
+    need_tools = missing_tools()
+    need_pkgs = missing_packages()
+    need_firefox = not firefox_ready()
+    if not need_tools and not need_pkgs and not need_firefox:
+        print("Desktop packages and Firefox already installed.")
         return
-    print("Installing desktop packages inside the Kaggle container…", flush=True)
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", NEEDRESTART_MODE="a")
-    for args in (["update"], ["install", "-y", "--no-remove", "--no-install-recommends", *PACKAGES]):
-        subprocess.run(
-            ["apt-get", "-o", "Acquire::Retries=2", "-qq", *args],
-            env=env, stdin=subprocess.DEVNULL, check=True, umask=0o022,
-        )
+    if need_tools or need_pkgs:
+        print("Installing desktop packages inside the Kaggle container…", flush=True)
+        _apt_run(env, "update")
+        _apt_run(env, "install", "-y", "--no-remove", "--no-install-recommends", *PACKAGES)
+    if not firefox_ready():
+        setup_mozilla_repo()
+        print("Installing latest Firefox (.deb) inside the Kaggle container…", flush=True)
+        _apt_run(env, "update")
+        _apt_run(env, "install", "-y", "--no-remove", "--no-install-recommends", "firefox")
     missing = missing_tools()
     if missing:
         raise RuntimeError("Missing after apt install: " + ", ".join(missing))
+    if not firefox_ready():
+        raise RuntimeError("Firefox (.deb) was not installed properly.")
 
 
 def ready(runtime):
@@ -164,6 +265,15 @@ def doctor(runtime):
     for module in ("aiohttp", "jupyter_server_proxy", "kaggle_secrets"):
         print(module, "available" if importlib.util.find_spec(module) else "MISSING")
     print("Missing commands:", ", ".join(missing_tools()) or "none")
+    print("Missing packages:", ", ".join(missing_packages()) or "none")
+    if firefox_ready():
+        try:
+            ver = subprocess.run(["firefox", "--version"], capture_output=True, text=True, timeout=5)
+            print("Firefox:", ver.stdout.strip() or "available (native .deb)")
+        except (OSError, subprocess.TimeoutExpired):
+            print("Firefox: available (version check failed)")
+    else:
+        print("Firefox: MISSING (or snap stub)")
     print("Private supervisor log:", runtime / "desktop.log")
     state = ready(runtime)
     if state:

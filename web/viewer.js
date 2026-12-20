@@ -46,8 +46,8 @@ function attach(channel, credentials) {
     const rfb = new RFB(screenArea, channel, { credentials });
     client = rfb;
     rfb.background = "#0c121b";
-    rfb.qualityLevel = 7;
-    rfb.compressionLevel = 3;
+    rfb.qualityLevel = 8;
+    rfb.compressionLevel = 2;
     rfb.addEventListener("connect", () => {
         if (rfb !== client) return;
         status("Connected");
@@ -79,8 +79,11 @@ $("form").onsubmit = (event) => {
         channel.send(pass.value);
         pass.value = "";
     };
-    channel.onclose = () => {
-        if (channel === socket) reset("Cannot reach the desktop. Check the session and WebSocket proxy.");
+    channel.onclose = (event) => {
+        if (channel !== socket) return;
+        const code = event?.code && event.code !== 1000 && event.code !== 1005
+            ? ` (code ${event.code})` : "";
+        reset(`Cannot reach the desktop${code}. Check the session and WebSocket proxy.`);
     };
     channel.onmessage = (event) => {
         if (channel !== socket) return;
