@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 import desktop
-from kdesktop import runtime, storage, supervisor
+from kdesktop import comfyui, resources, runtime, storage, supervisor
 
 
 class ScratchTests(unittest.TestCase):
@@ -68,11 +68,21 @@ class ScratchTests(unittest.TestCase):
         panel = (home / ".config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml").read_text()
         self.assertIn('value="whiskermenu"', panel)
         self.assertIn('value="firefox.desktop"', panel)
+        self.assertIn('value="comfyui.desktop"', panel)
         self.assertTrue((home / ".config/xfce4/panel/whiskermenu-1.rc").is_file())
         self.assertIn("Exec=firefox %u",
                       (home / ".config/xfce4/panel/launcher-2/firefox.desktop").read_text())
+        self.assertTrue((home / ".local/bin/kdesktop-comfyui").is_file())
+        self.assertTrue((home / ".local/bin/kdesktop-resources").is_file())
+        self.assertTrue((home / ".local/share/applications/comfyui.desktop").is_file())
+        self.assertIn("--gpu 1 --port 8189",
+                      (home / ".local/share/applications/comfyui-gpu1.desktop").read_text())
+        self.assertTrue((home / "Desktop/ComfyUI.desktop").is_file())
+        self.assertTrue((home / "Desktop/System Resources.desktop").is_file())
         with patch.dict(os.environ, {"KAGGLE_USER_SECRETS_TOKEN": "sensitive",
-                                     "DBUS_SESSION_BUS_ADDRESS": "unrelated"}):
+                                     "DBUS_SESSION_BUS_ADDRESS": "unrelated",
+                                     "CUDA_VISIBLE_DEVICES": "0,1",
+                                     "PYTORCH_CUDA_ALLOC_CONF": "max_split_size_mb:128"}):
             env = storage.environment(home, self.run, ":91")
         self.assertTrue(all(Path(env[k]).is_relative_to(home) for k in (
             "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME", "KAGGLE_DESKTOP_DATA",
@@ -82,6 +92,9 @@ class ScratchTests(unittest.TestCase):
         self.assertEqual(env["GDK_BACKEND"], "x11")
         self.assertEqual(env["MOZ_ENABLE_WAYLAND"], "0")
         self.assertEqual(env["MOZ_DISABLE_CONTENT_SANDBOX"], "1")
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "0,1")
+        self.assertEqual(env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
+        self.assertEqual(env["PYTORCH_CUDA_ALLOC_CONF"], "max_split_size_mb:128")
         self.assertNotIn("KAGGLE_USER_SECRETS_TOKEN", env)
         self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
         self.assertEqual(list(self.output.iterdir()) + list(self.datasets.iterdir()), [])
@@ -291,3 +304,84 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(run.call_args.kwargs["input"], (secret + "\n").encode())
                 self.assertNotIn(secret, str(run.call_args.args))
                 self.assertEqual((Path(d) / "vnc.passwd").stat().st_size, 8)
+
+
+class ResourceAndComfyTests(unittest.TestCase):
+    def test_parse_dual_t4_nvidia_smi(self):
+        sample = (
+            "0, Tesla T4, 15360, 15101, 550.90.07\n"
+            "1, Tesla T4, 15360, 15101, 550.90.07\n"
+        )
+        gpus = resources.parse_nvidia_smi(sample)
+        self.assertEqual(len(gpus), 2)
+        self.assertEqual(gpus[0]["index"], 0)
+        self.assertEqual(gpus[1]["index"], 1)
+        self.assertEqual(gpus[0]["name"], "Tesla T4")
+        self.assertEqual(sum(g["memory_total_mb"] for g in gpus), 30720)
+
+    def test_cgroup_memory_limit_applies(self):
+        proc_mem = "MemTotal:       65536000 kB\nMemAvailable:   60000000 kB\n"
+        fake_files = {
+            "/proc/meminfo": proc_mem,
+            "/sys/fs/cgroup/memory.max": str(30 * 2**30),
+            "/sys/fs/cgroup/memory.current": str(5 * 2**30),
+        }
+        with patch.object(resources, "_read_text", side_effect=lambda p: fake_files.get(p)):
+            mem = resources.memory_info()
+        self.assertTrue(mem["cgroup_limited"])
+        self.assertEqual(mem["total_bytes"], 30 * 2**30)
+        self.assertEqual(mem["available_bytes"], 25 * 2**30)
+
+    def test_format_report_flags_hidden_second_gpu(self):
+        dual_t4 = [
+            {"index": 0, "name": "Tesla T4", "memory_total_mb": 15360, "memory_free_mb": 15000, "driver": "550"},
+            {"index": 1, "name": "Tesla T4", "memory_total_mb": 15360, "memory_free_mb": 15000, "driver": "550"},
+        ]
+        one_torch = {"available": True, "torch": "2.6.0", "cuda": "12.4", "count": 1,
+                     "devices": [{"index": 0, "name": "Tesla T4", "total_mb": 15360}]}
+        with patch.object(resources, "gpu_info", return_value=dual_t4), \
+             patch.object(resources, "pytorch_gpu_info", return_value=one_torch):
+            report = resources.format_report(Path("."), sys.executable)
+        self.assertIn("2 detected, 30.0 GiB total VRAM", report)
+        self.assertIn("Warning", report)
+        self.assertIn("--gpu 1 (port 8189)", report)
+
+    def test_filter_requirements_preserves_cuda_torch_and_keeps_torchsde(self):
+        raw = (
+            "torch>=2.0\n"
+            "torchvision\n"
+            "torchaudio==2.6.0\n"
+            "torchsde\n"
+            "safetensors>=0.4\n"
+        )
+        filtered = comfyui.filter_requirements(raw, skip_packages={"torch", "torchaudio"})
+        self.assertNotIn("torch>=2.0", filtered)
+        self.assertNotIn("torchaudio", filtered)
+        self.assertIn("torchvision", filtered)
+        self.assertIn("torchsde", filtered)
+        self.assertIn("safetensors>=0.4", filtered)
+
+    def test_comfyui_command_loopback_and_device_modes(self):
+        cmd_gpu = comfyui.build_command(Path("/scratch/ComfyUI"), "/opt/conda/bin/python", 8189, gpu=1)
+        self.assertIn("--listen", cmd_gpu)
+        self.assertEqual(cmd_gpu[cmd_gpu.index("--listen") + 1], "127.0.0.1")
+        self.assertEqual(cmd_gpu[cmd_gpu.index("--port") + 1], "8189")
+        self.assertEqual(cmd_gpu[cmd_gpu.index("--cuda-device") + 1], "1")
+        cmd_cpu = comfyui.build_command(Path("/scratch/ComfyUI"), "/opt/conda/bin/python", 8188, cpu_only=True)
+        self.assertIn("--cpu", cmd_cpu)
+        self.assertNotIn("--cuda-device", cmd_cpu)
+
+    def test_comfyui_select_device_validates_dual_t4_and_cpu(self):
+        dual_t4 = [
+            {"index": 0, "name": "Tesla T4", "memory_total_mb": 15360, "memory_free_mb": 15000, "driver": "550"},
+            {"index": 1, "name": "Tesla T4", "memory_total_mb": 15360, "memory_free_mb": 15000, "driver": "550"},
+        ]
+        torch_dual = {"available": True, "count": 2}
+        with patch.object(comfyui, "gpu_info", return_value=dual_t4), \
+             patch.object(comfyui, "pytorch_gpu_info", return_value=torch_dual):
+            self.assertEqual(comfyui._select_device(1, False, sys.executable), (1, False))
+            with self.assertRaisesRegex(RuntimeError, "Requested GPU 2"):
+                comfyui._select_device(2, False, sys.executable)
+        with patch.object(comfyui, "gpu_info", return_value=[]), \
+             patch.object(comfyui, "pytorch_gpu_info", return_value={"available": False}):
+            self.assertEqual(comfyui._select_device(0, False, sys.executable), (None, True))

@@ -91,7 +91,9 @@ def terminate(process):
 
 
 async def serve(runtime, geometry, password):
-    home = prepare_home(choose_scratch(runtime))
+    repo_dir = Path(os.environ.get("KAGGLE_DESKTOP_REPO", Path(__file__).resolve().parents[1]))
+    py_exe = os.environ.get("KAGGLE_DESKTOP_PYTHON", sys.executable)
+    home = prepare_home(choose_scratch(runtime), repo=repo_dir, python_bin=py_exe)
     display = free_display()
     env = environment(home, runtime, display)
     sock = runtime / "rfb.sock"

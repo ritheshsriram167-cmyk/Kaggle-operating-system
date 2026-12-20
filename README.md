@@ -68,11 +68,28 @@ Use the same repository path in each cell.
 !python /tmp/desktop-repo/desktop.py status
 !python /tmp/desktop-repo/desktop.py doctor
 !python /tmp/desktop-repo/desktop.py verify
+!python /tmp/desktop-repo/desktop.py resources
 ```
 
 - `status` reports the active route, display and current free space. It exits nonzero if the desktop is unavailable.
-- `doctor` checks Python dependencies, commands and storage, even before installation. It does not install packages or start a display.
+- `doctor` checks Python dependencies, commands, Firefox, storage and container/GPU resources, even before installation. It does not install packages or start a display.
 - `verify` checks the XFCE window manager, XDG Downloads, static viewer files, password acceptance and the RFB security type. It connects inside the container. Only a browser check exercises the outer Kaggle proxy.
+- `resources` reports CPU cores, cgroup-aware RAM limits, scratch/working disk, every GPU reported by `nvidia-smi` (including dual **Tesla T4 × 2**), CUDA environment variables and PyTorch CUDA visibility.
+
+### ComfyUI auto-installer & dual T4 GPUs
+
+ComfyUI is integrated as an **auto-installing trigger** inside the desktop (keeping normal desktop startup fast):
+
+- Click **ComfyUI** on the bottom dock, desktop or Whisker Menu. On first launch it clones `Comfy-Org/ComfyUI` into `$HOME/ComfyUI` (scratch), installs Python dependencies while preserving Kaggle's preinstalled CUDA `torch`/`torchvision`/`torchaudio`, binds loopback-only on `127.0.0.1:8188`, and opens directly in Firefox.
+- On **GPU T4 × 2** sessions, both GPUs remain visible (`CUDA_DEVICE_ORDER=PCI_BUS_ID`, `CUDA_VISIBLE_DEVICES` preserved untouched). ComfyUI uses one GPU per process: click **ComfyUI** for **GPU 0** (`http://127.0.0.1:8188`) and **ComfyUI (GPU 1)** from Whisker Menu for a second instance on **GPU 1** (`http://127.0.0.1:8189`).
+- From a notebook cell you can also pre-install or control it directly:
+
+  ```python
+  !python /tmp/desktop-repo/desktop.py start --with-comfyui
+  !python /tmp/desktop-repo/desktop.py comfyui --launch --gpu 0 --port 8188
+  !python /tmp/desktop-repo/desktop.py comfyui --launch --gpu 1 --port 8189
+  !python /tmp/desktop-repo/desktop.py comfyui --stop --port 8188
+  ```
 
 To change the starting resolution, reload a rotated secret or recover from a locked screen, save files and restart. Retrieve the **new** route suffix.
 

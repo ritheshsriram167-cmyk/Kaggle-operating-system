@@ -27,7 +27,7 @@ PACKAGES = (
     "xfce4-whiskermenu-plugin", "thunar", "tumbler", "mousepad", "ristretto",
     "xarchiver", "evince", "tigervnc-standalone-server", "tigervnc-tools",
     "dbus-x11", "dbus-daemon", "xauth", "x11-utils", "x11-xserver-utils",
-    "xdg-user-dirs", "ca-certificates", "gnupg", "libpci3",
+    "xdg-user-dirs", "ca-certificates", "gnupg", "libpci3", "git",
     "fonts-dejavu", "fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji",
     "arc-theme", "papirus-icon-theme",
 )
@@ -35,7 +35,7 @@ TOOLS = (
     "Xtigervnc", "tigervncpasswd", "xauth", "xprop", "xdpyinfo", "xset",
     "dbus-run-session", "xfce4-session", "xfce4-panel", "xfdesktop", "xfwm4",
     "xfce4-terminal", "thunar", "mousepad", "ristretto", "evince", "xarchiver",
-    "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir",
+    "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir", "git",
 )
 MOZILLA_KEY_URL = "https://packages.mozilla.org/apt/repo-signing-key.gpg"
 MOZILLA_KEY_FPR = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
@@ -192,6 +192,8 @@ def show(state):
     print(f"XFCE on {state['display']}   initial size {state['geometry']}")
     print(f"Temporary HOME   {state['home']}   {space(state['home'])}")
     print(f"Output staging   {OUTPUT}   {space(OUTPUT)}")
+    print("ComfyUI          dock/menu icon (auto-installs on first launch) -> http://127.0.0.1:8188")
+    print("Resources/GPUs   python desktop.py resources   (or System Resources icon)")
     print("Open Run > Kaggle Jupyter Server. In a private browser tab, append")
     print(f"    /proxy/{state['port']}/")
     print("to the VS Code Compatible URL, retaining its existing /proxy prefix.")
@@ -211,9 +213,18 @@ def stop(runtime):
     print("Desktop stopped. Temporary home retained for this session.")
 
 
+def _maybe_install_comfyui(home, with_comfyui):
+    if not with_comfyui:
+        return
+    from kdesktop.comfyui import install_comfyui
+    install_comfyui(home=home, python_bin=sys.executable)
+
+
 def start(runtime, args):
     active = ready(runtime)
     if active and args.action == "start":
+        if getattr(args, "with_comfyui", False):
+            _maybe_install_comfyui(Path(active["home"]), True)
         show(active)
         return
     if running(runtime) and args.action != "restart":
@@ -232,8 +243,14 @@ def start(runtime, args):
         (runtime / name).unlink(missing_ok=True)
     log = runtime / "desktop.log"
     supervisor_env = toolchain()
-    supervisor_env.update(KAGGLE_KERNEL_RUN_TYPE=os.environ["KAGGLE_KERNEL_RUN_TYPE"],
-                          LANG="C.UTF-8", HOME=str(Path.home()))
+    supervisor_env.update(
+        KAGGLE_KERNEL_RUN_TYPE=os.environ["KAGGLE_KERNEL_RUN_TYPE"],
+        LANG="C.UTF-8",
+        HOME=str(Path.home()),
+        KAGGLE_DESKTOP_PYTHON=sys.executable,
+        KAGGLE_DESKTOP_REPO=str(ROOT),
+        CUDA_DEVICE_ORDER=os.environ.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID"),
+    )
     with log.open("wb") as stream:
         process = subprocess.Popen(
             [sys.executable, "-B", "-u", "-m", "kdesktop.supervisor", args.resolution],
@@ -248,6 +265,7 @@ def start(runtime, args):
             state = ready(runtime)
             if state:
                 print("X11, window manager, viewer and protected VNC handshake verified.")
+                _maybe_install_comfyui(Path(state["home"]), getattr(args, "with_comfyui", False))
                 show(state)
                 return
             if time.monotonic() > deadline:
@@ -260,7 +278,35 @@ def start(runtime, args):
         raise
 
 
+def resources(runtime):
+    from kdesktop.resources import format_report
+    state = ready(runtime)
+    target_home = Path(state["home"]) if state else None
+    print(format_report(target_home, sys.executable))
+
+
+def comfyui_action(runtime, args):
+    from kdesktop import comfyui
+    state = ready(runtime)
+    if state:
+        home = Path(state["home"])
+    else:
+        install()
+        home = choose_scratch(runtime) / "kaggle-desktop"
+    if args.stop:
+        comfyui.stop_comfyui(port=args.port, home=home)
+        return
+    if args.launch:
+        comfyui.launch_comfyui(
+            port=args.port, gpu=args.gpu, cpu_only=args.cpu,
+            open_browser=args.open, home=home, python_bin=sys.executable, runtime=runtime,
+        )
+    else:
+        comfyui.install_comfyui(home=home, python_bin=sys.executable)
+
+
 def doctor(runtime):
+    from kdesktop.resources import format_report
     print("Interactive Kaggle session   OK")
     for module in ("aiohttp", "jupyter_server_proxy", "kaggle_secrets"):
         print(module, "available" if importlib.util.find_spec(module) else "MISSING")
@@ -278,10 +324,12 @@ def doctor(runtime):
     state = ready(runtime)
     if state:
         show(state)
+        print(format_report(Path(state["home"]), sys.executable))
     else:
         print("Desktop is not ready.")
         scratch = choose_scratch(runtime, remember=False)
         print("Temporary storage:", scratch, space(scratch))
+        print(format_report(scratch, sys.executable))
 
 
 def verify(runtime):
@@ -303,11 +351,29 @@ def verify(runtime):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="start",
-                        choices=("start", "stop", "restart", "status", "doctor", "verify"))
+    parser.add_argument(
+        "action", nargs="?", default="start",
+        choices=("start", "stop", "restart", "status", "doctor", "verify", "resources", "comfyui"),
+    )
     parser.add_argument("--resolution", type=resolution, default="1440x900",
                         help="initial size for start/restart (default 1440x900)")
+    parser.add_argument("--with-comfyui", action="store_true",
+                        help="pre-install ComfyUI into scratch home after start/restart")
+    parser.add_argument("--launch", action="store_true",
+                        help="for 'comfyui': install if needed and start on loopback")
+    parser.add_argument("--stop", action="store_true",
+                        help="for 'comfyui': stop the tracked ComfyUI process on --port")
+    parser.add_argument("--gpu", type=int, default=0,
+                        help="CUDA device index for ComfyUI (default 0; use 1 for second T4)")
+    parser.add_argument("--cpu", action="store_true",
+                        help="for 'comfyui': force CPU mode even if a GPU is present")
+    parser.add_argument("--port", type=int, default=8188,
+                        help="loopback port for ComfyUI (default 8188)")
+    parser.add_argument("--open", action="store_true",
+                        help="open ComfyUI in Firefox inside the desktop when ready")
     args = parser.parse_args()
+    if not 1024 <= args.port <= 65535:
+        parser.error("Port must be between 1024 and 65535")
     runtime = require_kaggle()
     with lock(runtime / "command.lock") as acquired:
         if not acquired:
@@ -324,6 +390,10 @@ def main():
             stop(runtime)
         elif args.action == "doctor":
             doctor(runtime)
+        elif args.action == "resources":
+            resources(runtime)
+        elif args.action == "comfyui":
+            comfyui_action(runtime, args)
         else:
             verify(runtime)
     return 0
