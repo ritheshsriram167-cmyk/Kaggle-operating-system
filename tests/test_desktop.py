@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 import desktop
-from kdesktop import comfyui, resources, runtime, storage, supervisor
+from kdesktop import ai_tools, comfyui, resources, runtime, storage, supervisor
 
 
 class ScratchTests(unittest.TestCase):
@@ -73,11 +73,17 @@ class ScratchTests(unittest.TestCase):
         self.assertIn("Exec=firefox %u",
                       (home / ".config/xfce4/panel/launcher-2/firefox.desktop").read_text())
         self.assertTrue((home / ".local/bin/kdesktop-comfyui").is_file())
+        self.assertTrue((home / ".local/bin/kdesktop-ollama").is_file())
+        self.assertTrue((home / ".local/bin/kdesktop-lmstudio").is_file())
         self.assertTrue((home / ".local/bin/kdesktop-resources").is_file())
         self.assertTrue((home / ".local/share/applications/comfyui.desktop").is_file())
+        self.assertTrue((home / ".local/share/applications/ollama.desktop").is_file())
+        self.assertTrue((home / ".local/share/applications/lmstudio.desktop").is_file())
         self.assertIn("--gpu 1 --port 8189",
                       (home / ".local/share/applications/comfyui-gpu1.desktop").read_text())
         self.assertTrue((home / "Desktop/ComfyUI.desktop").is_file())
+        self.assertTrue((home / "Desktop/Ollama.desktop").is_file())
+        self.assertTrue((home / "Desktop/LM Studio.desktop").is_file())
         self.assertTrue((home / "Desktop/System Resources.desktop").is_file())
         with patch.dict(os.environ, {"KAGGLE_USER_SECRETS_TOKEN": "sensitive",
                                      "DBUS_SESSION_BUS_ADDRESS": "unrelated",
@@ -362,14 +368,59 @@ class ResourceAndComfyTests(unittest.TestCase):
         self.assertIn("safetensors>=0.4", filtered)
 
     def test_comfyui_command_loopback_and_device_modes(self):
-        cmd_gpu = comfyui.build_command(Path("/scratch/ComfyUI"), "/opt/conda/bin/python", 8189, gpu=1)
+        cfg = Path("/scratch/.config/kdesktop/comfyui-downloads-paths.yaml")
+        cmd_gpu = comfyui.build_command(
+            Path("/scratch/ComfyUI"), "/opt/conda/bin/python", 8189, gpu=1,
+            extra_model_paths=cfg,
+        )
         self.assertIn("--listen", cmd_gpu)
         self.assertEqual(cmd_gpu[cmd_gpu.index("--listen") + 1], "127.0.0.1")
         self.assertEqual(cmd_gpu[cmd_gpu.index("--port") + 1], "8189")
         self.assertEqual(cmd_gpu[cmd_gpu.index("--cuda-device") + 1], "1")
+        self.assertEqual(cmd_gpu[-2:], ["--extra-model-paths-config", str(cfg)])
         cmd_cpu = comfyui.build_command(Path("/scratch/ComfyUI"), "/opt/conda/bin/python", 8188, cpu_only=True)
         self.assertIn("--cpu", cmd_cpu)
         self.assertNotIn("--cuda-device", cmd_cpu)
+        self.assertNotIn("--extra-model-paths-config", cmd_cpu)
+
+    def test_write_downloads_model_paths_yaml(self):
+        with tempfile.TemporaryDirectory(dir=desktop.ROOT) as d:
+            home = Path(d)
+            cfg = comfyui.write_downloads_model_paths(home)
+            self.assertTrue((home / "Downloads").is_dir())
+            self.assertTrue(cfg.is_file())
+            text = cfg.read_text(encoding="utf-8")
+            self.assertIn("kdesktop_downloads:", text)
+            self.assertIn("is_default: false", text)
+            self.assertIn(f"base_path: {json.dumps(str(home / 'Downloads'))}", text)
+            for key in ("checkpoints", "loras", "vae", "diffusion_models", "text_encoders", "controlnet"):
+                self.assertIn(f"  {key}: .", text)
+
+    def test_ollama_url_and_loopback_env(self):
+        self.assertTrue(ai_tools.ollama_download_url("x86_64").endswith("ollama-linux-amd64.tar.zst"))
+        self.assertTrue(ai_tools.ollama_download_url("aarch64").endswith("ollama-linux-arm64.tar.zst"))
+        with self.assertRaisesRegex(RuntimeError, "Unsupported architecture"):
+            ai_tools.ollama_download_url("mips64")
+        with tempfile.TemporaryDirectory(dir=desktop.ROOT) as d:
+            home = Path(d)
+            env = ai_tools.ollama_env(home, port=11435)
+            self.assertEqual(env["OLLAMA_HOST"], "127.0.0.1:11435")
+            self.assertEqual(Path(env["OLLAMA_MODELS"]), home / ".ollama/models")
+            self.assertEqual(env["CUDA_DEVICE_ORDER"], "PCI_BUS_ID")
+            self.assertIn(str(home / ".local/opt/ollama/bin"), env["PATH"])
+
+    def test_lmstudio_elf_check_and_container_flags(self):
+        with tempfile.TemporaryDirectory(dir=desktop.ROOT) as d:
+            sample = Path(d) / "LM-Studio.AppImage"
+            sample.write_bytes(b"<!doctype html>")
+            with self.assertRaisesRegex(RuntimeError, "valid Linux AppImage"):
+                ai_tools._verify_elf(sample)
+            sample.write_bytes(b"\x7fELF" + b"\x00" * 16)
+            ai_tools._verify_elf(sample)
+            cmd = ai_tools.build_lmstudio_command(sample)
+            self.assertIn("--no-sandbox", cmd)
+            self.assertIn("--disable-gpu-sandbox", cmd)
+            self.assertIn("--disable-dev-shm-usage", cmd)
 
     def test_comfyui_select_device_validates_dual_t4_and_cpu(self):
         dual_t4 = [

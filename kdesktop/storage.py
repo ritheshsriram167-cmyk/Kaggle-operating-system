@@ -136,8 +136,8 @@ def prepare_home(scratch, *, repo=None, python_bin=None):
          "[Configuration]\nFontName=DejaVu Sans Mono 11\nMiscMenubarDefault=FALSE\n"
          "ColorForeground=#ebedf2\nColorBackground=#132133\n")
     seed(".config/xfce4/panel/whiskermenu-1.rc",
-         "favorites=firefox.desktop,comfyui.desktop,system-resources.desktop,"
-         "thunar.desktop,xfce4-terminal.desktop,"
+         "favorites=firefox.desktop,comfyui.desktop,ollama.desktop,lmstudio.desktop,"
+         "system-resources.desktop,thunar.desktop,xfce4-terminal.desktop,"
          "org.xfce.mousepad.desktop,org.xfce.ristretto.desktop,org.gnome.Evince.desktop,"
          "xfce4-taskmanager.desktop\n"
          "button-icon=start-here\n"
@@ -164,6 +164,8 @@ def prepare_home(scratch, *, repo=None, python_bin=None):
     q_repo = shlex.quote(str(repo_dir))
     q_py = shlex.quote(py_exe)
     comfy_script = home / ".local/bin/kdesktop-comfyui"
+    ollama_script = home / ".local/bin/kdesktop-ollama"
+    lmstudio_script = home / ".local/bin/kdesktop-lmstudio"
     resources_script = home / ".local/bin/kdesktop-resources"
     seed_exec(
         ".local/bin/kdesktop-comfyui",
@@ -173,6 +175,24 @@ def prepare_home(scratch, *, repo=None, python_bin=None):
         f"export KAGGLE_DESKTOP_REPO={q_repo}\n"
         "export CUDA_DEVICE_ORDER=PCI_BUS_ID\n"
         f"exec {q_py} -B -m kdesktop.comfyui \"$@\"\n",
+    )
+    seed_exec(
+        ".local/bin/kdesktop-ollama",
+        "#!/bin/sh\n"
+        f"export PYTHONPATH={q_repo}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+        f"export KAGGLE_DESKTOP_PYTHON={q_py}\n"
+        f"export KAGGLE_DESKTOP_REPO={q_repo}\n"
+        "export CUDA_DEVICE_ORDER=PCI_BUS_ID\n"
+        f"exec {q_py} -B -m kdesktop.ai_tools ollama \"$@\"\n",
+    )
+    seed_exec(
+        ".local/bin/kdesktop-lmstudio",
+        "#!/bin/sh\n"
+        f"export PYTHONPATH={q_repo}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+        f"export KAGGLE_DESKTOP_PYTHON={q_py}\n"
+        f"export KAGGLE_DESKTOP_REPO={q_repo}\n"
+        "export CUDA_DEVICE_ORDER=PCI_BUS_ID\n"
+        f"exec {q_py} -B -m kdesktop.ai_tools lmstudio \"$@\"\n",
     )
     seed_exec(
         ".local/bin/kdesktop-resources",
@@ -216,10 +236,36 @@ def prepare_home(scratch, *, repo=None, python_bin=None):
         "Terminal=true\n"
         "Categories=System;\n"
     )
+    ollama_entry = (
+        "[Desktop Entry]\n"
+        "Version=1.0\n"
+        "Type=Application\n"
+        "Name=Ollama\n"
+        "Comment=Auto-install and start Ollama LLM server (127.0.0.1:11434, uses dual T4s)\n"
+        f"Exec={shlex.quote(str(ollama_script))} launch\n"
+        "Icon=utilities-terminal\n"
+        "Terminal=true\n"
+        "Categories=Development;Science;\n"
+    )
+    lmstudio_entry = (
+        "[Desktop Entry]\n"
+        "Version=1.0\n"
+        "Type=Application\n"
+        "Name=LM Studio\n"
+        "Comment=Auto-install and launch LM Studio AppImage (extracted, no FUSE)\n"
+        f"Exec={shlex.quote(str(lmstudio_script))} launch\n"
+        "Icon=applications-science\n"
+        "Terminal=true\n"
+        "Categories=Development;Science;\n"
+    )
     seed_exec(".local/share/applications/comfyui.desktop", comfy_entry)
     seed_exec(".local/share/applications/comfyui-gpu1.desktop", comfy_gpu1_entry)
+    seed_exec(".local/share/applications/ollama.desktop", ollama_entry)
+    seed_exec(".local/share/applications/lmstudio.desktop", lmstudio_entry)
     seed_exec(".local/share/applications/system-resources.desktop", resources_entry)
     seed_exec("Desktop/ComfyUI.desktop", comfy_entry)
+    seed_exec("Desktop/Ollama.desktop", ollama_entry)
+    seed_exec("Desktop/LM Studio.desktop", lmstudio_entry)
     seed_exec("Desktop/System Resources.desktop", resources_entry)
     for launcher_id, filename, name, exec_cmd, icon, comment, term in (
         (2, "firefox.desktop", "Firefox Web Browser", "firefox %u", "firefox", "Browse the web", "false"),

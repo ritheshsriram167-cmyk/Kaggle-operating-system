@@ -81,6 +81,7 @@ Use the same repository path in each cell.
 ComfyUI is integrated as an **auto-installing trigger** inside the desktop (keeping normal desktop startup fast):
 
 - Click **ComfyUI** on the bottom dock, desktop or Whisker Menu. On first launch it clones `Comfy-Org/ComfyUI` into `$HOME/ComfyUI` (scratch), installs Python dependencies while preserving Kaggle's preinstalled CUDA `torch`/`torchvision`/`torchaudio`, binds loopback-only on `127.0.0.1:8188`, and opens directly in Firefox.
+- Models downloaded in Firefox to `$HOME/Downloads` are automatically registered via `~/.config/kdesktop/comfyui-downloads-paths.yaml` (`--extra-model-paths-config`) across standard ComfyUI model folders (`checkpoints`, `loras`, `vae`, `diffusion_models`, `text_encoders`, `controlnet`, etc.) with no moving or copying needed. After a download finishes, press `R` (or click **Refresh**) in ComfyUI so it appears. (Note: any existing `extra_model_paths.yaml` in `$HOME/ComfyUI` stays untouched; organize files into `$HOME/ComfyUI/models/<type>/` if you prefer narrower dropdown lists.)
 - On **GPU T4 × 2** sessions, both GPUs remain visible (`CUDA_DEVICE_ORDER=PCI_BUS_ID`, `CUDA_VISIBLE_DEVICES` preserved untouched). ComfyUI uses one GPU per process: click **ComfyUI** for **GPU 0** (`http://127.0.0.1:8188`) and **ComfyUI (GPU 1)** from Whisker Menu for a second instance on **GPU 1** (`http://127.0.0.1:8189`).
 - From a notebook cell you can also pre-install or control it directly:
 
@@ -89,6 +90,22 @@ ComfyUI is integrated as an **auto-installing trigger** inside the desktop (keep
   !python /tmp/desktop-repo/desktop.py comfyui --launch --gpu 0 --port 8188
   !python /tmp/desktop-repo/desktop.py comfyui --launch --gpu 1 --port 8189
   !python /tmp/desktop-repo/desktop.py comfyui --stop --port 8188
+  ```
+
+### Ollama & LM Studio auto-installers
+
+Both **Ollama** and **LM Studio** have Desktop/Whisker Menu auto-install triggers (installed into scratch on first launch, keeping normal startup fast):
+
+- **Ollama:** Extracts the official Linux tarball (`ollama.com/download/ollama-linux-*.tar.zst`) into `~/.local/opt/ollama` (no `systemd` needed), stores weights in `~/.ollama/models`, binds loopback-only on `127.0.0.1:11434`, and automatically splits large models across **both T4 GPUs (~30 GiB VRAM)**.
+- **LM Studio:** Downloads the official Linux x64 AppImage (`lmstudio.ai/download/linux`), verifies the ELF binary header, extracts it into `~/.local/opt/lm-studio/squashfs-root` using `--appimage-extract` (no FUSE required in Docker), and launches with `--no-sandbox --disable-gpu-sandbox --disable-dev-shm-usage` for root container compatibility. *(Same root-container caveat as Firefox: only load trusted models/content inside a private notebook.)*
+- Pre-install or launch from a cell:
+
+  ```python
+  !python /tmp/desktop-repo/desktop.py start --with-ai        # ComfyUI + Ollama + LM Studio
+  !python /tmp/desktop-repo/desktop.py start --with-ollama    # or --with-lmstudio
+  !python /tmp/desktop-repo/desktop.py ollama --launch --pull llama3.2:3b
+  !python /tmp/desktop-repo/desktop.py ollama --stop
+  !python /tmp/desktop-repo/desktop.py lmstudio --launch
   ```
 
 To change the starting resolution, reload a rotated secret or recover from a locked screen, save files and restart. Retrieve the **new** route suffix.

@@ -27,7 +27,8 @@ PACKAGES = (
     "xfce4-whiskermenu-plugin", "thunar", "tumbler", "mousepad", "ristretto",
     "xarchiver", "evince", "tigervnc-standalone-server", "tigervnc-tools",
     "dbus-x11", "dbus-daemon", "xauth", "x11-utils", "x11-xserver-utils",
-    "xdg-user-dirs", "ca-certificates", "gnupg", "libpci3", "git",
+    "xdg-user-dirs", "ca-certificates", "gnupg", "libpci3", "git", "zstd",
+    "libnss3", "libnspr4", "libcups2", "libdrm2", "libgbm1",
     "fonts-dejavu", "fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji",
     "arc-theme", "papirus-icon-theme",
 )
@@ -35,7 +36,7 @@ TOOLS = (
     "Xtigervnc", "tigervncpasswd", "xauth", "xprop", "xdpyinfo", "xset",
     "dbus-run-session", "xfce4-session", "xfce4-panel", "xfdesktop", "xfwm4",
     "xfce4-terminal", "thunar", "mousepad", "ristretto", "evince", "xarchiver",
-    "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir", "git",
+    "xfce4-taskmanager", "xfce4-screenshooter", "xdg-user-dir", "git", "zstd",
 )
 MOZILLA_KEY_URL = "https://packages.mozilla.org/apt/repo-signing-key.gpg"
 MOZILLA_KEY_FPR = "35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3"
@@ -193,6 +194,7 @@ def show(state):
     print(f"Temporary HOME   {state['home']}   {space(state['home'])}")
     print(f"Output staging   {OUTPUT}   {space(OUTPUT)}")
     print("ComfyUI          dock/menu icon (auto-installs on first launch) -> http://127.0.0.1:8188")
+    print("Ollama / LM      Desktop & Whisker Menu icons (auto-install on first launch)")
     print("Resources/GPUs   python desktop.py resources   (or System Resources icon)")
     print("Open Run > Kaggle Jupyter Server. In a private browser tab, append")
     print(f"    /proxy/{state['port']}/")
@@ -213,18 +215,27 @@ def stop(runtime):
     print("Desktop stopped. Temporary home retained for this session.")
 
 
-def _maybe_install_comfyui(home, with_comfyui):
-    if not with_comfyui:
-        return
-    from kdesktop.comfyui import install_comfyui
-    install_comfyui(home=home, python_bin=sys.executable)
+def _maybe_install_extras(home, args):
+    if getattr(args, "with_comfyui", False) or getattr(args, "with_ai", False):
+        from kdesktop.comfyui import install_comfyui
+        install_comfyui(home=home, python_bin=sys.executable)
+    if getattr(args, "with_ollama", False) or getattr(args, "with_ai", False):
+        from kdesktop.ai_tools import install_ollama
+        install_ollama(home=home)
+    if getattr(args, "with_lmstudio", False) or getattr(args, "with_ai", False):
+        from kdesktop.ai_tools import install_lmstudio
+        install_lmstudio(home=home)
+
+
+def _wants_extras(args):
+    return any(getattr(args, name, False) for name in ("with_comfyui", "with_ollama", "with_lmstudio", "with_ai"))
 
 
 def start(runtime, args):
     active = ready(runtime)
     if active and args.action == "start":
-        if getattr(args, "with_comfyui", False):
-            _maybe_install_comfyui(Path(active["home"]), True)
+        if _wants_extras(args):
+            _maybe_install_extras(Path(active["home"]), args)
         show(active)
         return
     if running(runtime) and args.action != "restart":
@@ -265,7 +276,8 @@ def start(runtime, args):
             state = ready(runtime)
             if state:
                 print("X11, window manager, viewer and protected VNC handshake verified.")
-                _maybe_install_comfyui(Path(state["home"]), getattr(args, "with_comfyui", False))
+                if _wants_extras(args):
+                    _maybe_install_extras(Path(state["home"]), args)
                 show(state)
                 return
             if time.monotonic() > deadline:
@@ -303,6 +315,28 @@ def comfyui_action(runtime, args):
         )
     else:
         comfyui.install_comfyui(home=home, python_bin=sys.executable)
+
+
+def ai_tool_action(runtime, args):
+    from kdesktop import ai_tools
+    state = ready(runtime)
+    if state:
+        home = Path(state["home"])
+    else:
+        install()
+        home = choose_scratch(runtime) / "kaggle-desktop"
+    if args.action == "ollama":
+        if args.stop:
+            ai_tools.stop_ollama(home=home, port=args.port)
+        elif args.launch:
+            ai_tools.launch_ollama(home=home, port=args.port, pull_model=args.pull, runtime=runtime)
+        else:
+            ai_tools.install_ollama(home=home)
+    else:
+        if args.launch:
+            ai_tools.launch_lmstudio(home=home, runtime=runtime)
+        else:
+            ai_tools.install_lmstudio(home=home)
 
 
 def doctor(runtime):
@@ -353,25 +387,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action", nargs="?", default="start",
-        choices=("start", "stop", "restart", "status", "doctor", "verify", "resources", "comfyui"),
+        choices=("start", "stop", "restart", "status", "doctor", "verify",
+                 "resources", "comfyui", "ollama", "lmstudio"),
     )
     parser.add_argument("--resolution", type=resolution, default="1440x900",
                         help="initial size for start/restart (default 1440x900)")
     parser.add_argument("--with-comfyui", action="store_true",
                         help="pre-install ComfyUI into scratch home after start/restart")
+    parser.add_argument("--with-ollama", action="store_true",
+                        help="pre-install Ollama into scratch home after start/restart")
+    parser.add_argument("--with-lmstudio", action="store_true",
+                        help="pre-install LM Studio into scratch home after start/restart")
+    parser.add_argument("--with-ai", action="store_true",
+                        help="pre-install ComfyUI, Ollama and LM Studio after start/restart")
     parser.add_argument("--launch", action="store_true",
-                        help="for 'comfyui': install if needed and start on loopback")
+                        help="for 'comfyui'/'ollama'/'lmstudio': install if needed and start")
     parser.add_argument("--stop", action="store_true",
-                        help="for 'comfyui': stop the tracked ComfyUI process on --port")
+                        help="for 'comfyui'/'ollama': stop the tracked process on --port")
+    parser.add_argument("--pull", help="for 'ollama --launch': pull a model tag after startup")
     parser.add_argument("--gpu", type=int, default=0,
                         help="CUDA device index for ComfyUI (default 0; use 1 for second T4)")
     parser.add_argument("--cpu", action="store_true",
                         help="for 'comfyui': force CPU mode even if a GPU is present")
-    parser.add_argument("--port", type=int, default=8188,
-                        help="loopback port for ComfyUI (default 8188)")
+    parser.add_argument("--port", type=int, default=None,
+                        help="loopback port (default 8188 for ComfyUI, 11434 for Ollama)")
     parser.add_argument("--open", action="store_true",
                         help="open ComfyUI in Firefox inside the desktop when ready")
     args = parser.parse_args()
+    if args.port is None:
+        args.port = 11434 if args.action == "ollama" else 8188
     if not 1024 <= args.port <= 65535:
         parser.error("Port must be between 1024 and 65535")
     runtime = require_kaggle()
@@ -394,6 +438,8 @@ def main():
             resources(runtime)
         elif args.action == "comfyui":
             comfyui_action(runtime, args)
+        elif args.action in ("ollama", "lmstudio"):
+            ai_tool_action(runtime, args)
         else:
             verify(runtime)
     return 0
